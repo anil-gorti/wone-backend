@@ -1,0 +1,356 @@
+// WONE Backend Data Model
+// Roles, Permissions, Relationships & Communication
+// 
+// Architecture principles:
+// - Identity is portable, membership is contextual
+// - Permissions resolve through relationships, not static groups
+// - Communication is tied to coordination entities, not floating messages
+// - Every membership implicitly inherits the athlete role
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// LAYER 1: IDENTITY (portable across all clubs)
+// ============================================================
+
+model Person {
+  id                String          @id @default(uuid())
+  fullName          String          @map("full_name")
+  email             String?         @unique
+  phone             String?         @unique
+  avatarUrl         String?         @map("avatar_url")
+  stravaId          String?         @unique @map("strava_id")
+  gmailConnected    Boolean         @default(false) @map("gmail_connected")
+  
+  // Soft delete support
+  deletedAt         DateTime?       @map("deleted_at")
+  
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  memberships       ClubMembership[]
+  createdClubs      Club[]          @relation("ClubCreator")
+
+  @@map("persons")
+}
+
+// ============================================================
+// LAYER 2: CLUB
+// ============================================================
+
+model Club {
+  id                String          @id @default(uuid())
+  name              String
+  slug              String          @unique
+  description       String?
+  city              String
+  sportTypes        String[]        @map("sport_types")
+  status            ClubStatus      @default(ACTIVE)
+  
+  createdBy         String          @map("created_by")
+  creator           Person          @relation("ClubCreator", fields: [createdBy], references: [id])
+  
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  memberships       ClubMembership[]
+  coachingRelationships CoachingRelationship[]
+  coachingNotes     CoachingNote[]
+  announcements     Announcement[]
+  systemNudges      SystemNudge[]
+
+  @@map("clubs")
+}
+
+enum ClubStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+// ============================================================
+// LAYER 3: MEMBERSHIP (contextual relationship to a club)
+// ============================================================
+
+model ClubMembership {
+  id                String          @id @default(uuid())
+  personId          String          @map("person_id")
+  clubId            String          @map("club_id")
+  
+  // Roles as array. Every member implicitly has 'athlete'.
+  // Valid values: owner, admin, coach, athlete
+  // Inheritance: owner > admin > coach > athlete
+  roles             Role[]
+  
+  // Cosmetic label shown in UI (e.g., "Head Coach", "Pacer")
+  // Does NOT affect permissions
+  displayRole       String?         @map("display_role")
+  
+  status            MembershipStatus @default(ACTIVE)
+  joinedAt          DateTime        @default(now()) @map("joined_at")
+  leftAt            DateTime?       @map("left_at")
+  
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  person            Person          @relation(fields: [personId], references: [id])
+  club              Club            @relation(fields: [clubId], references: [id])
+  
+  consentSettings   ConsentSettings?
+  
+  // Coaching relationships (as coach)
+  coachingAsCoach   CoachingRelationship[] @relation("CoachRelationship")
+  // Coaching relationships (as athlete)
+  coachingAsAthlete CoachingRelationship[] @relation("AthleteRelationship")
+  
+  // Authored coaching notes
+  authoredNotes     CoachingNote[]  @relation("NoteAuthor")
+  // Notes about this member (as athlete)
+  subjectNotes      CoachingNote[]  @relation("NoteSubject")
+  
+  // Announcements authored
+  announcements     Announcement[]
+  // Announcements received
+  announcementReceipts AnnouncementRecipient[]
+  
+  // System nudges received
+  nudges            SystemNudge[]
+  
+  // Data overrides performed
+  overrides         DataOverride[]
+
+  @@unique([personId, clubId])
+  @@index([clubId, status])
+  @@index([personId])
+  @@map("club_memberships")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  COACH
+  ATHLETE
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+// ============================================================
+// LAYER 4: COACHING RELATIONSHIPS
+// ============================================================
+
+model CoachingRelationship {
+  id                    String          @id @default(uuid())
+  coachMembershipId     String          @map("coach_membership_id")
+  athleteMembershipId   String          @map("athlete_membership_id")
+  clubId                String          @map("club_id")
+  
+  // Display tag for grouping. NOT a structural entity.
+  cohortLabel           String?         @map("cohort_label")
+  
+  status                CoachingStatus  @default(ACTIVE)
+  startedAt             DateTime        @default(now()) @map("started_at")
+  endedAt               DateTime?       @map("ended_at")
+  
+  createdAt             DateTime        @default(now()) @map("created_at")
+  updatedAt             DateTime        @updatedAt @map("updated_at")
+
+  coach                 ClubMembership  @relation("CoachRelationship", fields: [coachMembershipId], references: [id])
+  athlete               ClubMembership  @relation("AthleteRelationship", fields: [athleteMembershipId], references: [id])
+  club                  Club            @relation(fields: [clubId], references: [id])
+
+  // Only one active relationship per athlete per club
+  @@unique([athleteMembershipId, clubId, status])
+  @@index([coachMembershipId, status])
+  @@index([clubId, cohortLabel])
+  @@map("coaching_relationships")
+}
+
+enum CoachingStatus {
+  ACTIVE
+  COMPLETED
+  TRANSFERRED
+}
+
+// ============================================================
+// LAYER 5: CONSENT (athlete-controlled data sharing)
+// ============================================================
+
+model ConsentSettings {
+  id                    String          @id @default(uuid())
+  membershipId          String          @unique @map("membership_id")
+  
+  // Defaults mirror Indian club trust norms
+  shareRaceHistory      Boolean         @default(true) @map("share_race_history")
+  shareTrainingData     Boolean         @default(true) @map("share_training_data")
+  sharePersonalBests    Boolean         @default(true) @map("share_personal_bests")
+  shareContactInfo      Boolean         @default(false) @map("share_contact_info")
+  shareHealthData       Boolean         @default(false) @map("share_health_data")
+  
+  updatedAt             DateTime        @updatedAt @map("updated_at")
+
+  membership            ClubMembership  @relation(fields: [membershipId], references: [id])
+
+  @@map("consent_settings")
+}
+
+// ============================================================
+// COMMUNICATION: COACHING NOTES
+// ============================================================
+
+model CoachingNote {
+  id                    String          @id @default(uuid())
+  authorMembershipId    String          @map("author_membership_id")
+  athleteMembershipId   String          @map("athlete_membership_id")
+  clubId                String          @map("club_id")
+  
+  // Optional: tie note to a specific race
+  raceId                String?         @map("race_id")
+  
+  content               String
+  noteType              NoteType        @default(GENERAL) @map("note_type")
+  visibility            NoteVisibility  @default(COACH_AND_ATHLETE)
+  
+  // Soft delete
+  deletedAt             DateTime?       @map("deleted_at")
+  
+  createdAt             DateTime        @default(now()) @map("created_at")
+  updatedAt             DateTime        @updatedAt @map("updated_at")
+
+  author                ClubMembership  @relation("NoteAuthor", fields: [authorMembershipId], references: [id])
+  athlete               ClubMembership  @relation("NoteSubject", fields: [athleteMembershipId], references: [id])
+  club                  Club            @relation(fields: [clubId], references: [id])
+
+  @@index([athleteMembershipId, clubId])
+  @@index([authorMembershipId])
+  @@map("coaching_notes")
+}
+
+enum NoteType {
+  OBSERVATION
+  FEEDBACK
+  GOAL
+  GENERAL
+}
+
+enum NoteVisibility {
+  COACH_AND_ATHLETE
+  ATHLETE_ONLY
+  COACHES_ONLY
+}
+
+// ============================================================
+// COMMUNICATION: ANNOUNCEMENTS
+// ============================================================
+
+model Announcement {
+  id                    String          @id @default(uuid())
+  authorMembershipId    String          @map("author_membership_id")
+  clubId                String          @map("club_id")
+  
+  title                 String
+  content               String
+  scope                 AnnouncementScope
+  cohortLabel           String?         @map("cohort_label")
+  pinned                Boolean         @default(false)
+  
+  createdAt             DateTime        @default(now()) @map("created_at")
+  expiresAt             DateTime?       @map("expires_at")
+
+  author                ClubMembership  @relation(fields: [authorMembershipId], references: [id])
+  club                  Club            @relation(fields: [clubId], references: [id])
+  recipients            AnnouncementRecipient[]
+
+  @@index([clubId, createdAt])
+  @@map("announcements")
+}
+
+enum AnnouncementScope {
+  CLUB
+  COHORT
+  CUSTOM
+}
+
+model AnnouncementRecipient {
+  id                    String          @id @default(uuid())
+  announcementId        String          @map("announcement_id")
+  membershipId          String          @map("membership_id")
+  readAt                DateTime?       @map("read_at")
+
+  announcement          Announcement    @relation(fields: [announcementId], references: [id])
+  membership            ClubMembership  @relation(fields: [membershipId], references: [id])
+
+  @@unique([announcementId, membershipId])
+  @@map("announcement_recipients")
+}
+
+// ============================================================
+// COMMUNICATION: SYSTEM NUDGES
+// ============================================================
+
+model SystemNudge {
+  id                    String          @id @default(uuid())
+  clubId                String          @map("club_id")
+  recipientMembershipId String          @map("recipient_membership_id")
+  
+  triggerType           NudgeTrigger    @map("trigger_type")
+  triggerEntityId       String?         @map("trigger_entity_id")
+  triggerEntityType     String?         @map("trigger_entity_type")
+  
+  title                 String
+  body                  String
+  actionUrl             String?         @map("action_url")
+  
+  readAt                DateTime?       @map("read_at")
+  createdAt             DateTime        @default(now()) @map("created_at")
+
+  club                  Club            @relation(fields: [clubId], references: [id])
+  recipient             ClubMembership  @relation(fields: [recipientMembershipId], references: [id])
+
+  @@index([recipientMembershipId, readAt])
+  @@index([clubId, triggerType])
+  @@map("system_nudges")
+}
+
+enum NudgeTrigger {
+  RACE_DETECTED
+  PB_ACHIEVED
+  STRAVA_SYNC
+  PROFILE_UPDATED
+  COHORT_CHANGE
+  MEMBERSHIP_CHANGE
+  COACHING_NOTE_ADDED
+}
+
+// ============================================================
+// DATA INTEGRITY: OVERRIDE AUDIT TRAIL
+// ============================================================
+
+model DataOverride {
+  id                    String          @id @default(uuid())
+  entityType            String          @map("entity_type")
+  entityId              String          @map("entity_id")
+  fieldName             String          @map("field_name")
+  originalValue         String          @map("original_value")
+  newValue              String          @map("new_value")
+  
+  overrideByMembershipId String         @map("override_by_membership_id")
+  reason                String          // Required, not optional
+  
+  createdAt             DateTime        @default(now()) @map("created_at")
+
+  overrideBy            ClubMembership  @relation(fields: [overrideByMembershipId], references: [id])
+
+  @@index([entityType, entityId])
+  @@map("data_overrides")
+}
