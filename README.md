@@ -1,4 +1,4 @@
-# WONE Backend
+# WONE Backend API Server
 
 Coordination infrastructure for India's endurance sports ecosystem. Clubs, coaches, and athletes stay synchronized through a structured permission and relationship model — not a social feed.
 
