@@ -1,8 +1,8 @@
-# CLAUDE.md - WONE Backend Implementation Guide
+# CLAUDE.md — Club Coaching API Implementation Guide
 
 ## Project Context
 
-WONE is coordination infrastructure for India's endurance sports ecosystem. It serves as the coordination graph where clubs, athletes, and coaches reflect ecosystem events (races, training, cohort changes) to stay synchronized.
+This is coordination infrastructure for sports clubs. It serves as the coordination layer where clubs, athletes, and coaches reflect operational events (races, training, cohort changes) to stay synchronized.
 
 This is NOT a social network or profile platform. Stickiness comes from coordination dependency, not engagement metrics.
 
@@ -30,50 +30,53 @@ This is NOT a social network or profile platform. Stickiness comes from coordina
 ## Key Files
 
 ```
-prisma/schema.prisma                            # Full database schema
-src/lib/permissions.ts                          # Role hierarchy, permission matrix (single source of truth)
-src/lib/permission-resolver.ts                  # resolvePermission() function + App Router helpers
-src/lib/relationship-service.ts                 # Coaching relationship CRUD + lifecycle hooks
-src/lib/auth.ts                                 # NextAuth config (Google OAuth)
-src/lib/prisma.ts                               # Prisma singleton
+prisma/schema.prisma              # Full database schema
+src/lib/permissions.ts            # Role hierarchy, permission matrix (single source of truth)
+src/lib/permission-resolver.ts    # resolvePermission() function + App Router helpers
+src/lib/relationship-service.ts   # Coaching relationship CRUD + lifecycle hooks
+src/lib/auth.ts                   # NextAuth config (Google OAuth)
+src/lib/prisma.ts                 # Prisma singleton
 ```
 
 ## API Routes (Phase 1)
 
 ```
-POST   /api/clubs                                       # Create club (owner gets membership + consent defaults)
-GET    /api/clubs/[clubId]                              # Get club details
+POST  /api/clubs                                                   # Create club (owner gets membership + consent defaults)
+GET   /api/clubs/[clubId]                                          # Get club details
 
-GET    /api/clubs/[clubId]/members                      # List members (scoped by role)
-POST   /api/clubs/[clubId]/invites                      # Invite member (find-or-create Person)
-PATCH  /api/clubs/[clubId]/members/[membershipId]/roles     # Update member roles
-PATCH  /api/clubs/[clubId]/members/[membershipId]/archive   # Archive member (calls lifecycle hook)
+GET   /api/clubs/[clubId]/members                                  # List members (scoped by role)
+POST  /api/clubs/[clubId]/invites                                  # Invite member (find-or-create Person)
+PATCH /api/clubs/[clubId]/members/[membershipId]/roles             # Update member roles
+PATCH /api/clubs/[clubId]/members/[membershipId]/archive           # Archive member (calls lifecycle hook)
 
-GET    /api/clubs/[clubId]/coaching-relationships        # List relationships (admin=all, coach=own)
-POST   /api/clubs/[clubId]/coaching-relationships        # Create coaching relationship
-PATCH  /api/clubs/[clubId]/coaching-relationships/[id]/transfer  # Transfer athlete to new coach
-PATCH  /api/clubs/[clubId]/coaching-relationships/[id]/end       # End relationship
+GET   /api/clubs/[clubId]/coaching-relationships                   # List relationships (admin=all, coach=own)
+POST  /api/clubs/[clubId]/coaching-relationships                   # Create coaching relationship
+PATCH /api/clubs/[clubId]/coaching-relationships/[id]/transfer     # Transfer athlete to new coach
+PATCH /api/clubs/[clubId]/coaching-relationships/[id]/end          # End relationship
 
-GET    /api/clubs/[clubId]/athletes/[membershipId]/notes  # View notes (scoped by role + consent)
-POST   /api/clubs/[clubId]/athletes/[membershipId]/notes  # Create note (coach needs active relationship)
+GET   /api/clubs/[clubId]/athletes/[membershipId]/notes            # View notes (scoped by role + consent)
+POST  /api/clubs/[clubId]/athletes/[membershipId]/notes            # Create note (coach needs active relationship)
 
-GET    /api/clubs/[clubId]/consent                       # Own consent settings
-PATCH  /api/clubs/[clubId]/consent                       # Update own consent settings
+GET   /api/clubs/[clubId]/consent                                  # Own consent settings
+PATCH /api/clubs/[clubId]/consent                                  # Update own consent settings
 
-GET    /api/persons/me                                   # Own profile
-PATCH  /api/persons/me                                   # Update own profile
+GET   /api/persons/me                                              # Own profile
+PATCH /api/persons/me                                              # Update own profile
 ```
 
 ## Implementation Notes
 
 ### Roles
+
 Four roles with strict inheritance: `owner > admin > coach > athlete`. Every member implicitly has athlete permissions. Roles are stored as an array on ClubMembership, allowing multiple roles per person per club.
 
 ### Permission Resolution
+
 Every API endpoint calls `resolvePermission()` from `src/lib/permission-resolver.ts`. The permission matrix is the single source of truth in `permissions.ts`. Do not hardcode permission checks per route.
 
 ### App Router Permission Pattern
-```typescript
+
+```ts
 // In any route handler:
 const session = await getServerSession(authOptions);
 if (!session?.user?.personId) {
@@ -94,20 +97,22 @@ if (!perm.allowed) {
 ```
 
 ### Coaching Relationships
+
 - One active relationship per athlete per club (enforced by unique constraint)
 - Cohort labels are display tags, not structural entities
 - When relationships end, coaches retain read-only access to notes they authored
 - Lifecycle hooks auto-cascade when memberships deactivate
 
 ### Consent Settings
-- Created with sensible defaults matching Indian club trust norms
-- Performance data shared by default, contact/health data not
+
+- Created with sensible defaults: performance data shared, contact/health data not
 - Coach permissions are capability + consent (both must be true)
 - Admin/owner bypass consent for operational data but NOT health data
 
 ## Phase 1 Scope
 
 Build these tables and services first:
+
 - Person, Club, ClubMembership (with roles)
 - CoachingRelationship (with lifecycle hooks)
 - ConsentSettings (with defaults, no modification UI yet)
